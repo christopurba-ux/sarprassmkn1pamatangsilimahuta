@@ -1,0 +1,955 @@
+<script>
+  const APP = {
+    loginRole: 'Admin',
+    sysStatus: { hasAdmin: false, hasKepsek: false },
+    session: null,
+    data: { items: [], loans: [], stockLogs: [], damages: [], users: [], lastSync: '-' },
+    ttlInterval: null,
+    searchTimer: null,
+    loanSearchTimer: null
+  };
+
+  window.addEventListener('DOMContentLoaded', function() {
+    checkSystemStatus();
+  });
+
+  /* ==================== UTILITAS ==================== */
+  function showLoading(show) {
+    document.getElementById('loadingOverlay').classList.toggle('hidden', !show);
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(el._t);
+    el._t = setTimeout(function() { el.classList.add('hidden'); }, 3500);
+  }
+
+  function onServerError(err) {
+    showLoading(false);
+    const msg = (err && err.message) ? err.message : 'Terjadi kesalahan pada server.';
+    showToast('Error: ' + msg);
+    if (String(msg).indexOf('Sesi') !== -1) handleLogout();
+  }
+
+  function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+  function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+  function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
+  function toggleDarkMode() { document.documentElement.classList.toggle('dark'); }
+  function togglePass(id) {
+    const el = document.getElementById(id);
+    el.type = el.type === 'password' ? 'text' : 'password';
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"');
+  }
+
+  function debouncedSearch() {
+    clearTimeout(APP.searchTimer);
+    APP.searchTimer = setTimeout(function() { renderInventaris(); }, 220);
+  }
+
+  function debouncedLoanSearch() {
+    clearTimeout(APP.loanSearchTimer);
+    APP.loanSearchTimer = setTimeout(function() { renderLoanHistoryReport(); }, 220);
+  }
+
+  function handleImageCompress(input, previewId, hiddenId) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      const img = new Image();
+      img.onload = function() {
+        const maxW = 800;
+        const scale = img.width > maxW ? maxW / img.width : 1;
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width * scale;
+        canvas.height = img.height * scale;
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.72);
+        document.getElementById(hiddenId).value = compressed;
+        const prev = document.getElementById(previewId);
+        prev.src = compressed;
+        prev.classList.remove('hidden');
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /* ==================== AUTENTIKASI ==================== */
+  function checkSystemStatus() {
+    google.script.run
+      .withSuccessHandler(function(res) {
+        APP.sysStatus = res || { hasAdmin: false, hasKepsek: false };
+        updateSetupBanner();
+      })
+      .withFailureHandler(onServerError)
+      .apiCheckSystemStatus();
+  }
+
+  function selectLoginRole(role) {
+    APP.loginRole = role;
+    document.querySelectorAll('.role-tab').forEach(function(b) {
+      b.classList.toggle('active', b.dataset.role === role);
+    });
+    document.getElementById('loginError').classList.add('hidden');
+    const isGS = role === 'Guru/Siswa';
+    document.getElementById('formLoginCred').classList.toggle('hidden', isGS);
+    document.getElementById('formLoginGS').classList.toggle('hidden', !isGS);
+    document.getElementById('lblRoleBtn').textContent = role;
+    updateSetupBanner();
+  }
+
+  function updateSetupBanner() {
+    const box = document.getElementById('setupBox');
+    const needAdmin = APP.loginRole === 'Admin' && !APP.sysStatus.hasAdmin;
+    const needKepsek = APP.loginRole === 'Kepala Sekolah' && !APP.sysStatus.hasKepsek;
+    if (needAdmin || needKepsek) {
+      document.getElementById('setupRoleText').textContent = APP.loginRole;
+      document.getElementById('modalSetupRole').textContent = APP.loginRole;
+      box.classList.remove('hidden');
+    } else {
+      box.classList.add('hidden');
+    }
+  }
+
+  function handleRegisterInitial(e) {
+    e.preventDefault();
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        if (res.ok) { closeModal('modalSetup'); checkSystemStatus(); }
+      })
+      .withFailureHandler(onServerError)
+      .apiRegisterInitial({
+        role: APP.loginRole,
+        nama: document.getElementById('setupNama').value,
+        username: document.getElementById('setupUsername').value,
+        password: document.getElementById('setupPassword').value
+      });
+  }
+
+  function handleLoginCred(e) {
+    e.preventDefault();
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) {
+          const err = document.getElementById('loginError');
+          err.textContent = (res && res.message) || 'Login gagal.';
+          err.classList.remove('hidden');
+          return;
+        }
+        enterApp(res.session);
+      })
+      .withFailureHandler(onServerError)
+      .apiLoginCredentials({
+        role: APP.loginRole,
+        username: document.getElementById('loginUsername').value,
+        password: document.getElementById('loginPassword').value
+      });
+  }
+
+  function handleLoginGS(e) {
+    e.preventDefault();
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) {
+          const err = document.getElementById('loginError');
+          err.textContent = (res && res.message) || 'Login gagal.';
+          err.classList.remove('hidden');
+          return;
+        }
+        enterApp(res.session);
+      })
+      .withFailureHandler(onServerError)
+      .apiLoginGuruSiswa({
+        nama: document.getElementById('gsNama').value,
+        kelas: document.getElementById('gsKelas').value
+      });
+  }
+
+  function enterApp(session) {
+    APP.session = session;
+    document.getElementById('loginView').classList.add('hidden');
+    document.getElementById('appView').classList.remove('hidden');
+    document.getElementById('userAvatar').textContent = session.user.nama.slice(0, 2).toUpperCase();
+    document.getElementById('userName').textContent = session.user.nama;
+    document.getElementById('userRoleBadge').textContent = session.user.role + (session.user.kelas ? ' • ' + session.user.kelas : '');
+
+    buildMenuByRole(session.user.role);
+    startSessionTimer();
+    refreshData();
+    switchView('dashboard');
+  }
+
+  function startSessionTimer() {
+    clearInterval(APP.ttlInterval);
+    APP.ttlInterval = setInterval(function() {
+      if (!APP.session) return;
+      const diff = Math.max(0, Math.floor((APP.session.expiresAt - Date.now()) / 1000));
+      const m = String(Math.floor(diff / 60)).padStart(2, '0');
+      const s = String(diff % 60).padStart(2, '0');
+      document.getElementById('ttlTimer').textContent = m + ':' + s;
+      if (diff <= 0) handleLogout();
+    }, 1000);
+  }
+
+  function handleLogout() {
+    const token = APP.session ? APP.session.token : '';
+    clearInterval(APP.ttlInterval);
+    APP.session = null;
+    if (token) google.script.run.apiLogout(token);
+    document.getElementById('appView').classList.add('hidden');
+    document.getElementById('loginView').classList.remove('hidden');
+    document.getElementById('loginPassword').value = '';
+  }
+
+  /* ==================== NAVIGASI & DATA ==================== */
+  function buildMenuByRole(role) {
+    const menus = [
+      { id: 'dashboard', label: 'Dashboard', roles: ['Admin', 'Kepala Sekolah', 'Guru/Siswa'] },
+      { id: 'inventaris', label: 'Inventaris Barang', roles: ['Admin', 'Kepala Sekolah', 'Guru/Siswa'] },
+      { id: 'buku', label: 'Pendataan Buku', roles: ['Admin', 'Kepala Sekolah', 'Guru/Siswa'] },
+      { id: 'peminjaman', label: 'Peminjaman', roles: ['Admin', 'Guru/Siswa'] },
+      { id: 'pengembalian', label: 'Pengembalian', roles: ['Admin', 'Guru/Siswa'] },
+      { id: 'kerusakan', label: 'Lapor Kerusakan', roles: ['Admin', 'Kepala Sekolah', 'Guru/Siswa'] },
+      { id: 'laporan', label: 'Laporan Inventaris', roles: ['Admin', 'Kepala Sekolah'] },
+      { id: 'laporan-peminjaman', label: 'Laporan Peminjaman', roles: ['Admin', 'Kepala Sekolah'] },
+      { id: 'database', label: 'Database & Log Stok', roles: ['Admin', 'Kepala Sekolah'] },
+      { id: 'users', label: 'Manajemen User', roles: ['Admin'] }
+    ];
+    document.getElementById('navList').innerHTML = menus
+      .filter(function(m) { return m.roles.indexOf(role) !== -1; })
+      .map(function(m) {
+        return '<button class="nav-btn" data-view="' + m.id + '" onclick="switchView(\'' + m.id + '\')"><span>' + m.label + '</span></button>';
+      }).join('');
+
+    const isAdmin = role === 'Admin';
+    document.getElementById('btnAddItem').classList.toggle('hidden', !isAdmin);
+    document.getElementById('btnAddBook').classList.toggle('hidden', !isAdmin);
+    document.getElementById('damageFormCard').classList.toggle('hidden', role === 'Kepala Sekolah');
+  }
+
+  function switchView(viewId) {
+    document.querySelectorAll('.spa-view').forEach(function(v) { v.classList.add('hidden'); });
+    const target = document.getElementById('view-' + viewId);
+    if (target) target.classList.remove('hidden');
+    document.querySelectorAll('.nav-btn').forEach(function(b) {
+      b.classList.toggle('active', b.dataset.view === viewId);
+    });
+    const titles = {
+      'dashboard': 'Dashboard',
+      'inventaris': 'Inventaris Barang',
+      'buku': 'Pendataan Buku',
+      'peminjaman': 'Peminjaman Barang',
+      'pengembalian': 'Pengembalian Barang',
+      'kerusakan': 'Laporan Kerusakan',
+      'laporan': 'Laporan Tahunan Inventaris',
+      'laporan-peminjaman': 'Laporan Riwayat Peminjaman & Pengembalian',
+      'database': 'Database & Log Mutasi Stok',
+      'users': 'Manajemen User'
+    };
+    document.getElementById('pageTitle').textContent = titles[viewId] || viewId;
+    document.getElementById('sidebar').classList.remove('open');
+
+    if (viewId === 'peminjaman' && APP.session) {
+      document.getElementById('loanNama').value = APP.session.user.nama;
+      document.getElementById('loanKelas').value = APP.session.user.kelas || APP.session.user.role;
+    }
+  }
+
+  function refreshData() {
+    if (!APP.session) return;
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) { showToast('Gagal memuat data dari Spreadsheet.'); return; }
+        APP.data = res;
+        document.getElementById('lastSyncText').textContent = res.lastSync;
+        renderAll();
+      })
+      .withFailureHandler(onServerError)
+      .apiGetBootstrapData(APP.session.token);
+  }
+
+  function renderAll() {
+    renderDashboard();
+    renderInventaris();
+    renderBuku();
+    renderPeminjaman();
+    renderPengembalian();
+    renderKerusakan();
+    populateReportYears();
+    renderLaporan();
+    populateLoanReportYears();
+    renderLoanHistoryReport();
+    renderStockLogs();
+    renderUsers();
+  }
+
+  /* ==================== RENDERING VIEWS ==================== */
+  function renderDashboard() {
+    const items = APP.data.items;
+    const activeLoans = APP.data.loans.filter(function(l) { return l.status === 'Dipinjam'; });
+    const totalStock = items.reduce(function(a, b) { return a + (Number(b.stokTersedia) || 0); }, 0);
+    const outStock = items.filter(function(i) { return (Number(i.stokTersedia) || 0) <= 0; }).length;
+
+    document.getElementById('kpiItems').textContent = items.length;
+    document.getElementById('kpiStock').textContent = totalStock;
+    document.getElementById('kpiLoans').textContent = activeLoans.length;
+    document.getElementById('kpiOut').textContent = outStock;
+
+    document.getElementById('chartJenis').innerHTML = renderBarChart(['Barang Modal/Aset', 'Barang Habis Pakai', 'ATK', 'Buku'], items, 'jenis');
+    document.getElementById('chartJurusan').innerHTML = renderBarChart(['TKR', 'TSM', 'TKJ'], items, 'jurusan');
+  }
+
+  function renderBarChart(keys, items, field) {
+    if (!items.length) return '<div class="empty-state">Belum ada data inventaris.</div>';
+    const max = Math.max(1, ...keys.map(function(k) {
+      return items.filter(function(i) { return i[field] === k; }).length;
+    }));
+    return keys.map(function(k) {
+      const count = items.filter(function(i) { return i[field] === k; }).length;
+      const pct = Math.round((count / max) * 100);
+      return '<div class="bar-row"><span>' + esc(k) + '</span><div class="bar-track"><div class="bar-fill" style="width:' + pct + '%"></div></div><strong>' + count + '</strong></div>';
+    }).join('');
+  }
+
+  function renderInventaris() {
+    const q = document.getElementById('filterSearch').value.toLowerCase();
+    const fJenis = document.getElementById('filterJenis').value;
+    const fJur = document.getElementById('filterJurusan').value;
+    const isAdmin = APP.session && APP.session.user.role === 'Admin';
+
+    const list = APP.data.items.filter(function(i) {
+      const mQ = !q ||
+        String(i.nama).toLowerCase().indexOf(q) !== -1 ||
+        String(i.kode).toLowerCase().indexOf(q) !== -1 ||
+        String(i.penanggungJawab || '').toLowerCase().indexOf(q) !== -1;
+      const mJ = !fJenis || i.jenis === fJenis;
+      const mJr = !fJur || i.jurusan === fJur;
+      return mQ && mJ && mJr;
+    });
+
+    if (!list.length) {
+      document.getElementById('inventarisContainer').innerHTML = '<div class="empty-state"><h4>Belum Ada Data Barang</h4><p>Data inventaris akan muncul di sini setelah ditambahkan oleh Admin.</p></div>';
+      return;
+    }
+
+    let html = '<table><thead><tr><th>Foto</th><th>Kode</th><th>Nama Barang</th><th>Jenis</th><th>Jurusan</th><th>Stok</th><th>Lokasi</th><th>Penanggung Jawab</th>' + (isAdmin ? '<th>Aksi</th>' : '') + '</tr></thead><tbody>';
+    list.forEach(function(i) {
+      const foto = i.fotoUrl ? '<img src="' + esc(i.fotoUrl) + '" class="thumb" onclick="openSinglePhoto(\'' + esc(i.nama) + '\',\'' + esc(i.fotoUrl) + '\')">' : '-';
+      const stokBadge = Number(i.stokTersedia) > 0 ? 'badge-green' : 'badge-red';
+      html += '<tr><td>' + foto + '</td><td><strong>' + esc(i.kode) + '</strong></td><td>' + esc(i.nama) + '</td><td>' + esc(i.jenis) + '</td><td><span class="badge badge-blue">' + esc(i.jurusan) + '</span></td><td><span class="badge ' + stokBadge + '">' + i.stokTersedia + ' / ' + i.stokTotal + ' ' + esc(i.satuan) + '</span></td><td>' + esc(i.lokasi) + '</td><td>' + esc(i.penanggungJawab || '-') + '</td>';
+      if (isAdmin) {
+        html += '<td><button class="btn btn-outline btn-sm" onclick="editItem(\'' + i.id + '\')">Edit</button> <button class="btn btn-danger btn-sm" onclick="deleteItem(\'' + i.id + '\')">Hapus</button></td>';
+      }
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('inventarisContainer').innerHTML = html;
+  }
+
+  function renderBuku() {
+    const books = APP.data.items.filter(function(i) { return i.jenis === 'Buku'; });
+    if (!books.length) {
+      document.getElementById('bukuContainer').innerHTML = '<div class="empty-state"><h4>Belum Ada Data Buku</h4><p>Gunakan tombol Pendataan Buku Baru untuk menambahkan koleksi perpustakaan.</p></div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>Sampul</th><th>Kode Buku</th><th>Judul & Pengarang</th><th>ISBN</th><th>Jurusan / Kelas</th><th>Eksemplar</th><th>Rak & PJ</th></tr></thead><tbody>';
+    books.forEach(function(b) {
+      const foto = b.fotoUrl ? '<img src="' + esc(b.fotoUrl) + '" class="thumb">' : '-';
+      html += '<tr><td>' + foto + '</td><td><strong>' + esc(b.kode) + '</strong></td><td><strong>' + esc(b.nama) + '</strong><br><small style="color:var(--muted);">' + esc(b.pengarang || '-') + ' • ' + esc(b.penerbit || '-') + '</small></td><td>' + esc(b.isbn || '-') + '</td><td>' + esc(b.jurusan) + ' / ' + esc(b.tingkatKelas || '-') + '</td><td><span class="badge badge-green">' + b.stokTersedia + ' / ' + b.stokTotal + '</span></td><td>' + esc(b.lokasi) + '<br><small style="color:var(--muted);">PJ: ' + esc(b.penanggungJawab || '-') + '</small></td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('bukuContainer').innerHTML = html;
+  }
+
+  function renderPeminjaman() {
+    const avail = APP.data.items.filter(function(i) { return Number(i.stokTersedia) > 0; });
+    const sel = document.getElementById('loanItemId');
+    sel.innerHTML = avail.length
+      ? avail.map(function(i) { return '<option value="' + i.id + '">' + esc(i.kode) + ' - ' + esc(i.nama) + ' (Tersedia: ' + i.stokTersedia + ')</option>'; }).join('')
+      : '<option value="">-- Tidak ada barang tersedia --</option>';
+
+    const active = APP.data.loans.filter(function(l) { return l.status === 'Dipinjam'; });
+    if (!active.length) {
+      document.getElementById('activeLoansList').innerHTML = '<div class="empty-state">Belum ada peminjaman aktif.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>No. Pinjam</th><th>Barang</th><th>Peminjam</th><th>Qty</th><th>Bukti</th></tr></thead><tbody>';
+    active.forEach(function(l) {
+      html += '<tr><td><strong>' + esc(l.noPeminjaman) + '</strong></td><td>' + esc(l.namaBarang) + '</td><td>' + esc(l.namaPeminjam) + '<br><small>' + esc(l.kelasPeminjam) + '</small></td><td>' + l.qty + '</td><td><img src="' + esc(l.fotoPinjamUrl) + '" class="thumb" onclick="openSinglePhoto(\'Bukti Pinjam ' + esc(l.noPeminjaman) + '\',\'' + esc(l.fotoPinjamUrl) + '\')"></td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('activeLoansList').innerHTML = html;
+  }
+
+  function renderPengembalian() {
+    const done = APP.data.loans.filter(function(l) { return l.status === 'Dikembalikan'; });
+    if (!done.length) {
+      document.getElementById('returnedLoansList').innerHTML = '<div class="empty-state">Belum ada riwayat pengembalian.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>No. Pinjam</th><th>Barang</th><th>Peminjam</th><th>Kondisi</th><th>Before/After</th></tr></thead><tbody>';
+    done.forEach(function(l) {
+      html += '<tr><td><strong>' + esc(l.noPeminjaman) + '</strong></td><td>' + esc(l.namaBarang) + '</td><td>' + esc(l.namaPeminjam) + '</td><td><span class="badge badge-green">' + esc(l.kondisiKembali) + '</span></td><td><button class="btn btn-outline btn-sm" onclick="openBeforeAfter(\'' + esc(l.noPeminjaman) + '\',\'' + esc(l.fotoPinjamUrl) + '\',\'' + esc(l.fotoKembaliUrl) + '\')">Lihat Foto</button></td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('returnedLoansList').innerHTML = html;
+  }
+
+  function renderKerusakan() {
+    const sel = document.getElementById('dmgItemId');
+    sel.innerHTML = APP.data.items.length
+      ? APP.data.items.map(function(i) { return '<option value="' + i.id + '">' + esc(i.kode) + ' - ' + esc(i.nama) + '</option>'; }).join('')
+      : '<option value="">-- Belum ada barang --</option>';
+
+    const isAdmin = APP.session && APP.session.user.role === 'Admin';
+    if (!APP.data.damages.length) {
+      document.getElementById('damageList').innerHTML = '<div class="empty-state">Belum ada laporan kerusakan.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>Barang</th><th>Pelapor</th><th>Tingkat</th><th>Status</th>' + (isAdmin ? '<th>Aksi</th>' : '') + '</tr></thead><tbody>';
+    APP.data.damages.forEach(function(d) {
+      html += '<tr><td><strong>' + esc(d.namaBarang) + '</strong><br><small>' + esc(d.deskripsi) + '</small></td><td>' + esc(d.pelapor) + '</td><td><span class="badge badge-orange">' + esc(d.tingkatKerusakan) + '</span></td><td>' + esc(d.status) + '</td>';
+      if (isAdmin) {
+        html += '<td><button class="btn btn-outline btn-sm" onclick="updateDamage(\'' + d.id + '\',\'Selesai Diperbaiki\')">Selesai</button></td>';
+      }
+      html += '</tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('damageList').innerHTML = html;
+  }
+
+  /* ==================== LAPORAN TAHUNAN INVENTARIS ==================== */
+  function populateReportYears() {
+    const years = Array.from(new Set(APP.data.items.map(function(i) { return Number(i.tahun); }).filter(Boolean))).sort().reverse();
+    if (!years.length) years.push(new Date().getFullYear());
+    const sel = document.getElementById('reportYear');
+    const cur = sel.value;
+    sel.innerHTML = years.map(function(y) { return '<option value="' + y + '">' + y + '</option>'; }).join('');
+    if (cur && years.indexOf(Number(cur)) !== -1) sel.value = cur;
+  }
+
+  function renderLaporan() {
+    const y = Number(document.getElementById('reportYear').value);
+    const list = APP.data.items.filter(function(i) { return Number(i.tahun) === y; });
+    if (!list.length) {
+      document.getElementById('laporanContainer').innerHTML = '<div class="empty-state">Belum ada data pengadaan untuk tahun ' + y + '.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>Kode</th><th>Nama Barang</th><th>Jenis</th><th>Jurusan</th><th>Stok Total</th><th>Tersedia</th><th>Kondisi</th><th>Penanggung Jawab</th><th>Sumber Dana</th></tr></thead><tbody>';
+    list.forEach(function(i) {
+      html += '<tr><td>' + esc(i.kode) + '</td><td>' + esc(i.nama) + '</td><td>' + esc(i.jenis) + '</td><td>' + esc(i.jurusan) + '</td><td>' + i.stokTotal + '</td><td>' + i.stokTersedia + '</td><td>' + esc(i.kondisi) + '</td><td>' + esc(i.penanggungJawab || '-') + '</td><td>' + esc(i.sumberDana) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('laporanContainer').innerHTML = html;
+  }
+
+  /* ==================== LAPORAN RIWAYAT PEMINJAMAN & PENGEMBALIAN ==================== */
+  function populateLoanReportYears() {
+    const yearsSet = new Set([String(new Date().getFullYear())]);
+    APP.data.loans.forEach(function(l) {
+      const y = String(l.tglPinjam || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) yearsSet.add(y);
+    });
+    const years = Array.from(yearsSet).sort().reverse();
+    const sel = document.getElementById('lpFilterYear');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Semua Tahun</option>' + years.map(function(y) {
+      return '<option value="' + y + '">' + y + '</option>';
+    }).join('');
+    if (cur) sel.value = cur;
+  }
+
+  function getFilteredLoanHistory() {
+    const fYear = document.getElementById('lpFilterYear').value;
+    const fMonth = document.getElementById('lpFilterMonth').value;
+    const fStatus = document.getElementById('lpFilterStatus').value;
+    const fJur = document.getElementById('lpFilterJurusan').value;
+    const q = document.getElementById('lpFilterSearch').value.toLowerCase().trim();
+
+    return APP.data.loans.filter(function(l) {
+      const tgl = String(l.tglPinjam || '');
+      const mYear = !fYear || tgl.slice(0, 4) === fYear;
+      const mMonth = !fMonth || tgl.slice(5, 7) === fMonth;
+      const mStatus = !fStatus || l.status === fStatus;
+      const mJur = !fJur || l.jurusan === fJur;
+      const mQ = !q ||
+        String(l.noPeminjaman).toLowerCase().indexOf(q) !== -1 ||
+        String(l.namaPeminjam).toLowerCase().indexOf(q) !== -1 ||
+        String(l.kelasPeminjam).toLowerCase().indexOf(q) !== -1 ||
+        String(l.namaBarang).toLowerCase().indexOf(q) !== -1 ||
+        String(l.kodeBarang).toLowerCase().indexOf(q) !== -1;
+      return mYear && mMonth && mStatus && mJur && mQ;
+    });
+  }
+
+  function renderLoanHistoryReport() {
+    const list = getFilteredLoanHistory();
+    const dipinjam = list.filter(function(l) { return l.status === 'Dipinjam'; }).length;
+    const kembali = list.filter(function(l) { return l.status === 'Dikembalikan'; }).length;
+    const rusak = list.filter(function(l) {
+      return l.status === 'Dikembalikan' && l.kondisiKembali && l.kondisiKembali !== 'Baik';
+    }).length;
+
+    document.getElementById('lpKpiTotal').textContent = list.length;
+    document.getElementById('lpKpiDipinjam').textContent = dipinjam;
+    document.getElementById('lpKpiKembali').textContent = kembali;
+    document.getElementById('lpKpiRusak').textContent = rusak;
+
+    if (!list.length) {
+      document.getElementById('loanHistoryContainer').innerHTML = '<div class="empty-state"><h4>Tidak Ada Data Riwayat Peminjaman</h4><p>Belum ada transaksi peminjaman atau pengembalian yang sesuai dengan filter.</p></div>';
+      return;
+    }
+
+    let html = '<table><thead><tr>' +
+      '<th>No. Peminjaman</th>' +
+      '<th>Barang & Jurusan</th>' +
+      '<th>Peminjam & Kelas</th>' +
+      '<th>Qty</th>' +
+      '<th>Waktu Pinjam & Keperluan</th>' +
+      '<th>Status</th>' +
+      '<th>Waktu & Kondisi Kembali</th>' +
+      '<th>Bukti Foto</th>' +
+      '</tr></thead><tbody>';
+
+    list.forEach(function(l) {
+      const isReturned = l.status === 'Dikembalikan';
+      const statusBadge = isReturned
+        ? '<span class="badge badge-green">Dikembalikan</span>'
+        : '<span class="badge badge-orange">Dipinjam</span>';
+
+      let kondisiBadge = '-';
+      if (isReturned) {
+        const kClass = l.kondisiKembali === 'Baik' ? 'badge-green' : 'badge-red';
+        kondisiBadge = '<span class="badge ' + kClass + '">' + esc(l.kondisiKembali || 'Baik') + '</span>' +
+          '<br><small style="color:var(--muted);">' + esc(l.tglKembali || '-') + '</small>' +
+          (l.catatanKembali ? '<br><small>Catatan: ' + esc(l.catatanKembali) + '</small>' : '');
+      } else {
+        kondisiBadge = '<small style="color:var(--muted);">Rencana kembali:<br>' + esc(l.tglRencanaKembali || '-') + '</small>';
+      }
+
+      const fotoBtn = isReturned
+        ? '<button class="btn btn-outline btn-sm" onclick="openBeforeAfter(\'' + esc(l.noPeminjaman) + '\',\'' + esc(l.fotoPinjamUrl) + '\',\'' + esc(l.fotoKembaliUrl) + '\')">Before/After</button>'
+        : '<button class="btn btn-outline btn-sm" onclick="openSinglePhoto(\'Bukti Pinjam ' + esc(l.noPeminjaman) + '\',\'' + esc(l.fotoPinjamUrl) + '\')">Foto Pinjam</button>';
+
+      html += '<tr>' +
+        '<td><strong>' + esc(l.noPeminjaman) + '</strong></td>' +
+        '<td><strong>' + esc(l.namaBarang) + '</strong><br><small style="color:var(--muted);">' + esc(l.kodeBarang) + ' • <span class="badge badge-blue">' + esc(l.jurusan) + '</span></small></td>' +
+        '<td><strong>' + esc(l.namaPeminjam) + '</strong><br><small style="color:var(--muted);">' + esc(l.kelasPeminjam) + '</small></td>' +
+        '<td><strong>' + l.qty + '</strong></td>' +
+        '<td><small>' + esc(l.tglPinjam) + '</small><br><small style="color:var(--muted);">' + esc(l.keperluan || '-') + '</small></td>' +
+        '<td>' + statusBadge + '</td>' +
+        '<td>' + kondisiBadge + '</td>' +
+        '<td>' + fotoBtn + '</td>' +
+        '</tr>';
+    });
+
+    html += '</tbody></table>';
+    document.getElementById('loanHistoryContainer').innerHTML = html;
+  }
+
+  function exportLoanHistoryCSV() {
+    const list = getFilteredLoanHistory();
+    const rows = [[
+      'No Peminjaman', 'Kode Barang', 'Nama Barang', 'Jenis', 'Jurusan',
+      'Nama Peminjam', 'Kelas/Status', 'Jumlah', 'Tanggal Pinjam', 'Rencana Kembali',
+      'Keperluan', 'Status', 'Tanggal Kembali', 'Kondisi Kembali', 'Catatan Kembali'
+    ]];
+    list.forEach(function(l) {
+      rows.push([
+        l.noPeminjaman, l.kodeBarang, l.namaBarang, l.jenisBarang, l.jurusan,
+        l.namaPeminjam, l.kelasPeminjam, l.qty, l.tglPinjam, l.tglRencanaKembali,
+        l.keperluan, l.status, l.tglKembali || '-', l.kondisiKembali || '-', l.catatanKembali || '-'
+      ]);
+    });
+    const csv = rows.map(function(r) {
+      return r.map(function(c) { return '"' + String(c || '').replace(/"/g, '""') + '"'; }).join(',');
+    }).join('\n');
+    const a = document.createElement('a');
+    a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+    a.download = 'Laporan_Riwayat_Peminjaman_SMKN1.csv';
+    a.click();
+  }
+
+  function printLoanHistoryKopSurat() {
+    const list = getFilteredLoanHistory();
+    const fYear = document.getElementById('lpFilterYear').value || 'Semua Tahun';
+    const fStatus = document.getElementById('lpFilterStatus').value || 'Semua Status';
+
+    let rowsHtml = '';
+    list.forEach(function(l, idx) {
+      rowsHtml += '<tr>' +
+        '<td>' + (idx + 1) + '</td>' +
+        '<td>' + esc(l.noPeminjaman) + '</td>' +
+        '<td>' + esc(l.kodeBarang) + ' - ' + esc(l.namaBarang) + ' (' + esc(l.jurusan) + ')</td>' +
+        '<td>' + esc(l.namaPeminjam) + ' (' + esc(l.kelasPeminjam) + ')</td>' +
+        '<td>' + l.qty + '</td>' +
+        '<td>' + esc(l.tglPinjam) + '</td>' +
+        '<td>' + esc(l.status) + '</td>' +
+        '<td>' + esc(l.tglKembali || '-') + '</td>' +
+        '<td>' + esc(l.kondisiKembali || '-') + '</td>' +
+        '</tr>';
+    });
+
+    const w = window.open('', '_blank');
+    w.document.write('<html><head><title>Laporan Riwayat Peminjaman & Pengembalian</title><style>body{font-family:serif;padding:24px;}h2,h3,p{margin:2px 0;text-align:center;}hr{border:2px solid #000;margin:12px 0;}table{width:100%;border-collapse:collapse;margin-top:14px;font-size:11px;}th,td{border:1px solid #000;padding:5px;text-align:left;}</style></head><body>');
+    w.document.write('<h3>PEMERINTAH PROVINSI SUMATERA UTARA</h3><h2>SMK NEGERI 1 PAMATANG SILIMAHUTA</h2><p>Kabupaten Simalungun, Sumatera Utara</p><hr>');
+    w.document.write('<h3 style="margin-top:12px;">LAPORAN RIWAYAT PEMINJAMAN & PENGEMBALIAN SARPRAS</h3>');
+    w.document.write('<p style="font-size:12px;">Periode: ' + esc(fYear) + ' • Filter Status: ' + esc(fStatus) + ' • Total Transaksi: ' + list.length + '</p>');
+    w.document.write('<table><thead><tr><th>No</th><th>No. Peminjaman</th><th>Barang</th><th>Peminjam</th><th>Qty</th><th>Tgl Pinjam</th><th>Status</th><th>Tgl Kembali</th><th>Kondisi</th></tr></thead><tbody>' + (rowsHtml || '<tr><td colspan="9" style="text-align:center;">Tidak ada data</td></tr>') + '</tbody></table>');
+    w.document.write('<div style="margin-top:36px;display:flex;justify-content:space-between;font-size:12px;"><div style="text-align:center;">Mengetahui,<br>Kepala SMK Negeri 1 Pamatang Silimahuta<br><br><br><br>___________________________</div><div style="text-align:center;">Pamatang Silimahuta, ....................<br>Waka / Admin Sarana & Prasarana<br><br><br><br>___________________________</div></div>');
+    w.document.write('</body></html>');
+    w.document.close();
+    w.print();
+  }
+
+  function renderStockLogs() {
+    if (!APP.data.stockLogs.length) {
+      document.getElementById('stockLogsContainer').innerHTML = '<div class="empty-state">Belum ada riwayat mutasi stok.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>Waktu</th><th>No. Ref</th><th>Barang</th><th>Tipe</th><th>Mutasi</th><th>Stok (Sebelum → Sesudah)</th><th>Aktor</th></tr></thead><tbody>';
+    APP.data.stockLogs.forEach(function(l) {
+      html += '<tr><td>' + esc(l.timestamp) + '</td><td><strong>' + esc(l.noReferensi) + '</strong></td><td>' + esc(l.namaBarang) + '</td><td>' + esc(l.tipeMutasi) + '</td><td><strong>' + esc(l.jumlah) + '</strong></td><td>' + l.stokSebelum + ' → ' + l.stokSesudah + '</td><td>' + esc(l.aktor) + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('stockLogsContainer').innerHTML = html;
+  }
+
+  function renderUsers() {
+    if (!APP.session || APP.session.user.role !== 'Admin') return;
+    if (!APP.data.users.length) {
+      document.getElementById('usersContainer').innerHTML = '<div class="empty-state">Belum ada akun terdaftar.</div>';
+      return;
+    }
+    let html = '<table><thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Aksi</th></tr></thead><tbody>';
+    APP.data.users.forEach(function(u) {
+      html += '<tr><td>' + esc(u.nama) + '</td><td>' + esc(u.username) + '</td><td><span class="badge badge-blue">' + esc(u.role) + '</span></td><td><button class="btn btn-danger btn-sm" onclick="deleteUser(\'' + u.id + '\')">Hapus</button></td></tr>';
+    });
+    html += '</tbody></table>';
+    document.getElementById('usersContainer').innerHTML = html;
+  }
+
+  /* ==================== AKSI CRUD & TRANSAKSI ==================== */
+  function openItemModal(isBook) {
+    document.getElementById('formItem').reset();
+    document.getElementById('itemId').value = '';
+    document.getElementById('itemFotoData').value = '';
+    document.getElementById('itemFotoExisting').value = '';
+    document.getElementById('itemFotoPreview').classList.add('hidden');
+    document.getElementById('itemKodePreview').value = 'Otomatis dibuat oleh sistem';
+    document.getElementById('itemJenis').value = isBook ? 'Buku' : 'Barang Modal/Aset';
+    document.getElementById('itemSatuan').value = isBook ? 'Eksemplar' : 'Unit';
+    document.getElementById('modalItemTitle').textContent = isBook ? 'Form Pendataan Buku Baru' : 'Tambah Barang Inventaris';
+    toggleBookFields();
+    openModal('modalItem');
+  }
+
+  function toggleBookFields() {
+    const isBook = document.getElementById('itemJenis').value === 'Buku';
+    document.getElementById('bookFields').classList.toggle('hidden', !isBook);
+    document.getElementById('lblItemNama').textContent = isBook ? 'Judul Buku' : 'Nama Barang';
+  }
+
+  function editItem(id) {
+    const i = APP.data.items.find(function(x) { return x.id === id; });
+    if (!i) return;
+    openItemModal(i.jenis === 'Buku');
+    document.getElementById('modalItemTitle').textContent = 'Edit Data (' + i.kode + ')';
+    document.getElementById('itemId').value = i.id;
+    document.getElementById('itemKodePreview').value = i.kode;
+    document.getElementById('itemJenis').value = i.jenis;
+    document.getElementById('itemNama').value = i.nama;
+    document.getElementById('itemJurusan').value = i.jurusan;
+    document.getElementById('itemTahun').value = i.tahun;
+    document.getElementById('itemStok').value = i.stokTotal;
+    document.getElementById('itemSatuan').value = i.satuan;
+    document.getElementById('itemKondisi').value = i.kondisi;
+    document.getElementById('itemSumber').value = i.sumberDana;
+    document.getElementById('itemLokasi').value = i.lokasi;
+    document.getElementById('itemPenanggungJawab').value = i.penanggungJawab || '';
+    document.getElementById('bookPengarang').value = i.pengarang || '';
+    document.getElementById('bookPenerbit').value = i.penerbit || '';
+    document.getElementById('bookIsbn').value = i.isbn || '';
+    document.getElementById('bookKategori').value = i.kategoriBuku || '';
+    document.getElementById('bookKelas').value = i.tingkatKelas || 'X';
+    document.getElementById('itemFotoExisting').value = i.fotoUrl || '';
+    if (i.fotoUrl) {
+      const p = document.getElementById('itemFotoPreview');
+      p.src = i.fotoUrl;
+      p.classList.remove('hidden');
+    }
+    toggleBookFields();
+  }
+
+  function handleSaveItem(e) {
+    e.preventDefault();
+    showLoading(true);
+    const payload = {
+      id: document.getElementById('itemId').value,
+      jenis: document.getElementById('itemJenis').value,
+      nama: document.getElementById('itemNama').value,
+      jurusan: document.getElementById('itemJurusan').value,
+      tahun: document.getElementById('itemTahun').value,
+      stokTotal: document.getElementById('itemStok').value,
+      satuan: document.getElementById('itemSatuan').value,
+      kondisi: document.getElementById('itemKondisi').value,
+      sumberDana: document.getElementById('itemSumber').value,
+      lokasi: document.getElementById('itemLokasi').value,
+      penanggungJawab: document.getElementById('itemPenanggungJawab').value,
+      pengarang: document.getElementById('bookPengarang').value,
+      penerbit: document.getElementById('bookPenerbit').value,
+      isbn: document.getElementById('bookIsbn').value,
+      kategoriBuku: document.getElementById('bookKategori').value,
+      tingkatKelas: document.getElementById('bookKelas').value,
+      fotoBase64: document.getElementById('itemFotoData').value,
+      fotoUrl: document.getElementById('itemFotoExisting').value
+    };
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) { showToast((res && res.message) || 'Gagal menyimpan data.'); return; }
+        showToast(res.message);
+        closeModal('modalItem');
+        document.getElementById('filterSearch').value = '';
+        document.getElementById('filterJenis').value = '';
+        document.getElementById('filterJurusan').value = '';
+
+        if (res.item && !payload.id) {
+          APP.data.items.unshift(res.item);
+          renderAll();
+        } else {
+          refreshData();
+        }
+      })
+      .withFailureHandler(onServerError)
+      .apiSaveItem(APP.session.token, payload);
+  }
+
+  function deleteItem(id) {
+    if (!confirm('Hapus data barang ini?')) return;
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        if (res.ok) refreshData();
+      })
+      .withFailureHandler(onServerError)
+      .apiDeleteItem(APP.session.token, id);
+  }
+
+  function handleCreateLoan(e) {
+    e.preventDefault();
+    const foto = document.getElementById('loanFotoData').value;
+    if (!foto) { showToast('Foto bukti peminjaman wajib diunggah!'); return; }
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) { showToast((res && res.message) || 'Peminjaman gagal.'); return; }
+        document.getElementById('formLoan').reset();
+        document.getElementById('loanFotoData').value = '';
+        document.getElementById('loanFotoPreview').classList.add('hidden');
+        document.getElementById('resiNomor').textContent = res.noPeminjaman;
+        document.getElementById('resiDetail').innerHTML = '<strong>' + esc(res.namaBarang) + '</strong> (' + res.qty + ')<br>Stok Tersedia Otomatis Berkurang: <strong>' + res.stokSebelum + ' → ' + res.stokSesudah + '</strong>';
+        openModal('modalResi');
+        refreshData();
+      })
+      .withFailureHandler(onServerError)
+      .apiCreateLoan(APP.session.token, {
+        itemId: document.getElementById('loanItemId').value,
+        namaPeminjam: document.getElementById('loanNama').value,
+        kelasPeminjam: document.getElementById('loanKelas').value,
+        qty: document.getElementById('loanQty').value,
+        tglRencanaKembali: document.getElementById('loanTglKembali').value,
+        keperluan: document.getElementById('loanKeperluan').value,
+        fotoPinjamBase64: foto
+      });
+  }
+
+  function copyResi() {
+    navigator.clipboard.writeText(document.getElementById('resiNomor').textContent);
+    showToast('Nomor peminjaman disalin!');
+  }
+
+  function lookupLoanByNumber() {
+    const no = document.getElementById('returnSearchNo').value.trim();
+    if (!no) return;
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) {
+          showToast((res && res.message) || 'Data tidak ditemukan.');
+          document.getElementById('returnLoanDetail').classList.add('hidden');
+          return;
+        }
+        const l = res.loan;
+        if (l.status === 'Dikembalikan') {
+          showToast('Peminjaman ' + l.noPeminjaman + ' sudah dikembalikan sebelumnya.');
+          document.getElementById('returnLoanDetail').classList.add('hidden');
+          return;
+        }
+        document.getElementById('returnNoHidden').value = l.noPeminjaman;
+        document.getElementById('returnSummaryBox').innerHTML =
+          '<strong>' + esc(l.noPeminjaman) + '</strong> • ' + esc(l.namaBarang) + ' (' + l.qty + ')<br>' +
+          'Peminjam: <strong>' + esc(l.namaPeminjam) + '</strong> (' + esc(l.kelasPeminjam) + ')<br>' +
+          'Tanggal Pinjam: ' + esc(l.tglPinjam);
+        document.getElementById('returnLoanDetail').classList.remove('hidden');
+      })
+      .withFailureHandler(onServerError)
+      .apiLookupLoan(APP.session.token, no);
+  }
+
+  function handleReturnLoan(e) {
+    e.preventDefault();
+    const foto = document.getElementById('returnFotoData').value;
+    if (!foto) { showToast('Foto bukti pengembalian wajib diunggah!'); return; }
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        if (!res || !res.ok) { showToast((res && res.message) || 'Pengembalian gagal.'); return; }
+        showToast('Pengembalian sukses! Stok bertambah: ' + res.stokSebelum + ' → ' + res.stokSesudah);
+        document.getElementById('formReturn').reset();
+        document.getElementById('returnFotoData').value = '';
+        document.getElementById('returnFotoPreview').classList.add('hidden');
+        document.getElementById('returnLoanDetail').classList.add('hidden');
+        document.getElementById('returnSearchNo').value = '';
+        refreshData();
+      })
+      .withFailureHandler(onServerError)
+      .apiReturnLoan(APP.session.token, {
+        noPeminjaman: document.getElementById('returnNoHidden').value,
+        kondisiKembali: document.getElementById('returnKondisi').value,
+        catatanKembali: document.getElementById('returnCatatan').value,
+        fotoKembaliBase64: foto
+      });
+  }
+
+  function handleReportDamage(e) {
+    e.preventDefault();
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        if (res.ok) {
+          document.getElementById('formDamage').reset();
+          document.getElementById('dmgFotoData').value = '';
+          document.getElementById('dmgFotoPreview').classList.add('hidden');
+          refreshData();
+        }
+      })
+      .withFailureHandler(onServerError)
+      .apiReportDamage(APP.session.token, {
+        itemId: document.getElementById('dmgItemId').value,
+        tingkatKerusakan: document.getElementById('dmgTingkat').value,
+        deskripsi: document.getElementById('dmgDeskripsi').value,
+        fotoBase64: document.getElementById('dmgFotoData').value
+      });
+  }
+
+  function updateDamage(id, status) {
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        refreshData();
+      })
+      .withFailureHandler(onServerError)
+      .apiUpdateDamageStatus(APP.session.token, id, status);
+  }
+
+  function handleSaveUser(e) {
+    e.preventDefault();
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        if (res.ok) { document.getElementById('formUser').reset(); refreshData(); }
+      })
+      .withFailureHandler(onServerError)
+      .apiSaveUser(APP.session.token, {
+        role: document.getElementById('usrRole').value,
+        nama: document.getElementById('usrNama').value,
+        username: document.getElementById('usrUsername').value,
+        password: document.getElementById('usrPassword').value
+      });
+  }
+
+  function deleteUser(id) {
+    if (!confirm('Hapus akun ini?')) return;
+    showLoading(true);
+    google.script.run
+      .withSuccessHandler(function(res) {
+        showLoading(false);
+        showToast(res.message);
+        if (res.ok) refreshData();
+      })
+      .withFailureHandler(onServerError)
+      .apiDeleteUser(APP.session.token, id);
+  }
+
+  /* ==================== LIGHTBOX, EXPORT & CETAK ==================== */
+  function openSinglePhoto(title, url) {
+    document.getElementById('lightboxTitle').textContent = title;
+    document.getElementById('lightboxBody').innerHTML = '<div style="grid-column:1/-1;text-align:center;"><img src="' + url + '" style="max-width:100%;max-height:70vh;border-radius:12px;"></div>';
+    openModal('modalLightbox');
+  }
+
+  function openBeforeAfter(no, urlPinjam, urlKembali) {
+    document.getElementById('lightboxTitle').textContent = 'Perbandingan Foto (' + no + ')';
+    document.getElementById('lightboxBody').innerHTML =
+      '<div><strong>Before (Saat Dipinjam)</strong><img src="' + urlPinjam + '" style="width:100%;border-radius:10px;margin-top:6px;"></div>' +
+      '<div><strong>After (Saat Dikembalikan)</strong><img src="' + urlKembali + '" style="width:100%;border-radius:10px;margin-top:6px;"></div>';
+    openModal('modalLightbox');
+  }
+
+  function exportLaporanCSV() {
+    const y = Number(document.getElementById('reportYear').value);
+    const list = APP.data.items.filter(function(i) { return Number(i.tahun) === y; });
+    const rows = [['Kode', 'Nama', 'Jenis', 'Jurusan', 'Tahun', 'Stok Total', 'Stok Tersedia', 'Kondisi', 'Lokasi', 'Penanggung Jawab', 'Sumber Dana']];
+    list.forEach(function(i) {
+      rows.push([i.kode, i.nama, i.jenis, i.jurusan, i.tahun, i.stokTotal, i.stokTersedia, i.kondisi, i.lokasi, i.penanggungJawab || '', i.sumberDana]);
+    });
+    const csv = rows.map(function(r) { return r.map(function(c) { return '"' + String(c || '').replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
+    const a = document.createElement('a');
+    a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+    a.download = 'Laporan_Inventaris_SMKN1_' + y + '.csv';
+    a.click();
+  }
+
+  function printKopSurat() {
+    const y = document.getElementById('reportYear').value;
+    const tableHtml = document.getElementById('laporanContainer').innerHTML;
+    const w = window.open('', '_blank');
+    w.document.write('<html><head><title>Laporan Inventaris Sarpras ' + y + '</title><style>body{font-family:serif;padding:24px;}h2,h3,p{margin:2px 0;text-align:center;}hr{border:2px solid #000;margin:12px 0;}table{width:100%;border-collapse:collapse;margin-top:16px;font-size:12px;}th,td{border:1px solid #000;padding:6px;text-align:left;}</style></head><body>');
+    w.document.write('<h3>PEMERINTAH PROVINSI SUMATERA UTARA</h3><h2>SMK NEGERI 1 PAMATANG SILIMAHUTA</h2><p>Kabupaten Simalungun, Sumatera Utara</p><hr>');
+    w.document.write('<h3 style="margin-top:14px;">LAPORAN INVENTARIS SARANA & PRASARANA TAHUN ' + y + '</h3>');
+    w.document.write(tableHtml);
+    w.document.write('<div style="margin-top:40px;display:flex;justify-content:space-between;"><div></div><div style="text-align:center;">Pamatang Silimahuta, ....................<br>Kepala SMK Negeri 1 Pamatang Silimahuta<br><br><br><br>___________________________</div></div>');
+    w.document.write('</body></html>');
+    w.document.close();
+    w.print();
+  }
+</script>
