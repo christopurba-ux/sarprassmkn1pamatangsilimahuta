@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <title>SIM-SARPRAS | SMK Negeri 1 Pamatang Silimahuta</title>
+  <?!= include('Styles'); ?>
+</head>
+<body>
+  <div id="loadingOverlay" class="loading-overlay hidden">Memproses data ke Google Sheets...</div>
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- ==================== HALAMAN LOGIN 3 ROLE ==================== -->
+  <section id="loginView" class="login-wrap">
+    <div class="login-card">
+      <div class="login-left">
+        <div>
+          <div class="login-badge"><span class="dot-live"></span> Google Sheets & Drive Terhubung</div>
+          <h1>SIM-SARPRAS</h1>
+          <p>Sistem Informasi Sarana & Prasarana Terintegrasi <strong>SMK Negeri 1 Pamatang Silimahuta</strong>. Mendukung 4 jenis aset, 3 jurusan (TKR, TSM, TKJ), otomatisasi stok, dan bukti foto.</p>
+          <div class="role-info-list">
+            <div class="role-info-item"><strong>1. Kepala Sekolah</strong>Memantau KPI, inventaris, riwayat peminjaman & laporan tahunan.</div>
+            <div class="role-info-item"><strong>2. Admin Sarpras</strong>Full access kelola barang, pendataan buku, peminjaman & user.</div>
+            <div class="role-info-item"><strong>3. Guru / Siswa (Tanpa Password)</strong>Masuk dengan Nama & Kelas untuk pinjam/kembalikan barang.</div>
+          </div>
+        </div>
+        <div style="font-size:11px;color:#94A3B8;margin-top:20px;">Kab. Simalungun, Sumatera Utara • Enkripsi SHA-256</div>
+      </div>
+
+      <div class="login-right">
+        <h2 style="font-size:22px;margin-bottom:4px;">Masuk ke Sistem</h2>
+        <p style="font-size:12px;color:var(--muted);">Pilih peran akses Anda di bawah ini.</p>
+
+        <div class="role-tabs">
+          <button type="button" class="role-tab active" data-role="Admin" onclick="selectLoginRole('Admin')">Admin</button>
+          <button type="button" class="role-tab" data-role="Kepala Sekolah" onclick="selectLoginRole('Kepala Sekolah')">Kepsek</button>
+          <button type="button" class="role-tab" data-role="Guru/Siswa" onclick="selectLoginRole('Guru/Siswa')">Guru / Siswa</button>
+        </div>
+
+        <div id="loginError" class="hidden" style="background:#FEE2E2;color:#B91C1C;padding:10px;border-radius:10px;font-size:12px;margin-bottom:12px;"></div>
+
+        <!-- Form Login Admin / Kepsek -->
+        <form id="formLoginCred" onsubmit="handleLoginCred(event)">
+          <div class="form-group">
+            <label>Username / NIP</label>
+            <input type="text" id="loginUsername" required placeholder="Masukkan username">
+          </div>
+          <div class="form-group">
+            <label>Password</label>
+            <div style="display:flex;gap:6px;">
+              <input type="password" id="loginPassword" required placeholder="Masukkan password">
+              <button type="button" class="btn btn-outline btn-sm" onclick="togglePass('loginPassword')">Lihat</button>
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Masuk sebagai <span id="lblRoleBtn">Admin</span></button>
+        </form>
+
+        <!-- Kotak Aktivasi Akun Awal -->
+        <div id="setupBox" class="hidden" style="margin-top:14px;padding:12px;border-radius:12px;background:var(--bg);font-size:12px;">
+          <strong>Aktivasi Akun Awal:</strong> Belum ada akun <span id="setupRoleText"></span> di database.
+          <button type="button" class="btn btn-outline btn-sm" style="margin-top:8px;width:100%;" onclick="openModal('modalSetup')">Buat Akun Awal Sekarang</button>
+        </div>
+
+        <!-- Form Login Guru / Siswa Tanpa Password -->
+        <form id="formLoginGS" class="hidden" onsubmit="handleLoginGS(event)">
+          <div class="form-group">
+            <label>Nama Lengkap Guru / Siswa</label>
+            <input type="text" id="gsNama" required placeholder="Contoh: Budi Santoso">
+          </div>
+          <div class="form-group">
+            <label>Kelas / Status</label>
+            <select id="gsKelas" required>
+              <option value="">-- Pilih Kelas / Status --</option>
+              <option value="Guru / Staf">Guru / Staf Pengajar</option>
+              <option value="X TKR">X TKR</option><option value="XI TKR">XI TKR</option><option value="XII TKR">XII TKR</option>
+              <option value="X TSM">X TSM</option><option value="XI TSM">XI TSM</option><option value="XII TSM">XII TSM</option>
+              <option value="X TKJ">X TKJ</option><option value="XI TKJ">XI TKJ</option><option value="XII TKJ">XII TKJ</option>
+            </select>
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Masuk Tanpa Password</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== APLIKASI UTAMA (SPA) ==================== -->
+  <section id="appView" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="profile-box">
+        <div id="userAvatar" class="avatar">U</div>
+        <div id="userName" class="profile-name">-</div>
+        <div id="userRoleBadge" class="profile-role">-</div>
+      </div>
+      <nav id="navList" class="nav-list"></nav>
+      <button type="button" class="logout-btn" onclick="handleLogout()">Keluar (Logout)</button>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="menu-toggle" onclick="toggleSidebar()">☰</button>
+          <div>
+            <h2 id="pageTitle" style="font-size:18px;">Dashboard</h2>
+            <div style="font-size:11px;color:var(--muted);">Sinkronisasi terakhir: <span id="lastSyncText">-</span></div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="session-pill">Sesi: <span id="ttlTimer">60:00</span></span>
+          <button type="button" class="btn btn-outline btn-sm" onclick="refreshData()">↻ Muat Ulang</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="toggleDarkMode()">🌓 Tema</button>
+        </div>
+      </header>
+
+      <!-- VIEW: DASHBOARD -->
+      <div id="view-dashboard" class="spa-view">
+        <div class="card">
+          <h3 style="margin-bottom:12px;font-size:15px;">Ringkasan Sarana & Prasarana</h3>
+          <div class="kpi-grid">
+            <div class="kpi-card"><div class="kpi-icon">BRG</div><div><div id="kpiItems" class="kpi-val">0</div><div class="kpi-lbl">Total Jenis Barang</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon">STK</div><div><div id="kpiStock" class="kpi-val">0</div><div class="kpi-lbl">Stok Tersedia</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon">PJM</div><div><div id="kpiLoans" class="kpi-val">0</div><div class="kpi-lbl">Sedang Dipinjam</div></div></div>
+            <div class="kpi-card warn"><div class="kpi-icon">!</div><div><div id="kpiOut" class="kpi-val">0</div><div class="kpi-lbl">Stok Habis / Kritis</div></div></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-bottom:12px;font-size:15px;">Distribusi 4 Jenis Barang</h3>
+            <div id="chartJenis"></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-bottom:12px;font-size:15px;">Distribusi 3 Jurusan (TKR, TSM, TKJ)</h3>
+            <div id="chartJurusan"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: INVENTARIS BARANG -->
+      <div id="view-inventaris" class="spa-view hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;flex:1;">
+              <input type="text" id="filterSearch" placeholder="Cari nama / kode / PJ..." oninput="debouncedSearch()" style="max-width:240px;">
+              <select id="filterJenis" onchange="renderInventaris()" style="max-width:180px;">
+                <option value="">Semua Jenis</option>
+                <option value="Barang Modal/Aset">Barang Modal/Aset</option>
+                <option value="Barang Habis Pakai">Barang Habis Pakai</option>
+                <option value="ATK">ATK</option>
+                <option value="Buku">Buku</option>
+              </select>
+              <select id="filterJurusan" onchange="renderInventaris()" style="max-width:140px;">
+                <option value="">Semua Jurusan</option>
+                <option value="TKR">TKR</option><option value="TSM">TSM</option><option value="TKJ">TKJ</option>
+              </select>
+            </div>
+            <button id="btnAddItem" type="button" class="btn btn-primary" onclick="openItemModal(false)">+ Tambah Barang</button>
+          </div>
+          <div id="inventarisContainer" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- VIEW: PENDATAAN BUKU -->
+      <div id="view-buku" class="spa-view hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <h3>Katalog & Pendataan Buku (Kode Otomatis BKU)</h3>
+            <button id="btnAddBook" type="button" class="btn btn-primary" onclick="openItemModal(true)">+ Pendataan Buku Baru</button>
+          </div>
+          <div id="bukuContainer" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- VIEW: PEMINJAMAN -->
+      <div id="view-peminjaman" class="spa-view hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Ajukan Peminjaman (Wajib Bukti Foto)</h3>
+            <form id="formLoan" onsubmit="handleCreateLoan(event)">
+              <div class="form-group">
+                <label>Pilih Barang / Buku (Stok Tersedia > 0)</label>
+                <select id="loanItemId" required></select>
+              </div>
+              <div class="grid-2">
+                <div class="form-group"><label>Nama Peminjam</label><input type="text" id="loanNama" required></div>
+                <div class="form-group"><label>Kelas / Status</label><input type="text" id="loanKelas" required></div>
+              </div>
+              <div class="grid-2">
+                <div class="form-group"><label>Jumlah Pinjam</label><input type="number" id="loanQty" min="1" value="1" required></div>
+                <div class="form-group"><label>Rencana Kembali</label><input type="date" id="loanTglKembali" required></div>
+              </div>
+              <div class="form-group"><label>Keperluan</label><input type="text" id="loanKeperluan" placeholder="Praktik bengkel / pembelajaran" required></div>
+              <div class="form-group">
+                <label>Upload Foto Bukti Peminjaman (Wajib)</label>
+                <div class="upload-box" onclick="document.getElementById('loanFotoInput').click()">
+                  <div style="font-size:12px;color:var(--muted);">Klik untuk ambil / pilih foto bukti peminjaman</div>
+                  <input type="file" id="loanFotoInput" accept="image/*" class="hidden" onchange="handleImageCompress(this, 'loanFotoPreview', 'loanFotoData')">
+                  <img id="loanFotoPreview" class="upload-preview hidden" alt="Preview">
+                </div>
+                <input type="hidden" id="loanFotoData">
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Konfirmasi Pinjam & Kurangi Stok Otomatis</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Daftar Peminjaman Aktif</h3>
+            <div id="activeLoansList" class="table-wrap"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: PENGEMBALIAN -->
+      <div id="view-pengembalian" class="spa-view hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-bottom:10px;">Form Pengembalian via Nomor Peminjaman</h3>
+            <div style="display:flex;gap:8px;margin-bottom:14px;">
+              <input type="text" id="returnSearchNo" placeholder="Masukkan Nomor (contoh: PJM-2026-0001)">
+              <button type="button" class="btn btn-primary" onclick="lookupLoanByNumber()">Cari</button>
+            </div>
+            <div id="returnLoanDetail" class="hidden">
+              <div id="returnSummaryBox" style="background:var(--bg);padding:12px;border-radius:12px;margin-bottom:12px;font-size:12px;"></div>
+              <form id="formReturn" onsubmit="handleReturnLoan(event)">
+                <input type="hidden" id="returnNoHidden">
+                <div class="form-group">
+                  <label>Kondisi Barang Saat Dikembalikan</label>
+                  <select id="returnKondisi" required>
+                    <option value="Baik">Baik</option>
+                    <option value="Rusak Ringan">Rusak Ringan</option>
+                    <option value="Rusak Berat">Rusak Berat</option>
+                  </select>
+                </div>
+                <div class="form-group"><label>Catatan Pengembalian</label><input type="text" id="returnCatatan" placeholder="Opsional"></div>
+                <div class="form-group">
+                  <label>Upload Foto Bukti Pengembalian (Wajib)</label>
+                  <div class="upload-box" onclick="document.getElementById('returnFotoInput').click()">
+                    <div style="font-size:12px;color:var(--muted);">Klik untuk unggah foto bukti pengembalian</div>
+                    <input type="file" id="returnFotoInput" accept="image/*" class="hidden" onchange="handleImageCompress(this, 'returnFotoPreview', 'returnFotoData')">
+                    <img id="returnFotoPreview" class="upload-preview hidden" alt="Preview">
+                  </div>
+                  <input type="hidden" id="returnFotoData">
+                </div>
+                <button type="submit" class="btn btn-primary" style="width:100%;">Konfirmasi Pengembalian & Tambah Stok Otomatis</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Riwayat Pengembalian (Before & After)</h3>
+            <div id="returnedLoansList" class="table-wrap"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: KERUSAKAN -->
+      <div id="view-kerusakan" class="spa-view hidden">
+        <div class="grid-2">
+          <div id="damageFormCard" class="card">
+            <h3 style="margin-bottom:12px;">Laporkan Kerusakan Barang</h3>
+            <form id="formDamage" onsubmit="handleReportDamage(event)">
+              <div class="form-group"><label>Pilih Barang</label><select id="dmgItemId" required></select></div>
+              <div class="form-group">
+                <label>Tingkat Kerusakan</label>
+                <select id="dmgTingkat"><option value="Rusak Ringan">Rusak Ringan</option><option value="Rusak Berat">Rusak Berat</option></select>
+              </div>
+              <div class="form-group"><label>Deskripsi Kerusakan</label><textarea id="dmgDeskripsi" rows="3" required></textarea></div>
+              <div class="form-group">
+                <label>Foto Kerusakan (Opsional)</label>
+                <div class="upload-box" onclick="document.getElementById('dmgFotoInput').click()">
+                  <div style="font-size:12px;color:var(--muted);">Klik untuk pilih foto</div>
+                  <input type="file" id="dmgFotoInput" accept="image/*" class="hidden" onchange="handleImageCompress(this, 'dmgFotoPreview', 'dmgFotoData')">
+                  <img id="dmgFotoPreview" class="upload-preview hidden" alt="Preview">
+                </div>
+                <input type="hidden" id="dmgFotoData">
+              </div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Kirim Laporan</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Daftar Laporan Kerusakan</h3>
+            <div id="damageList" class="table-wrap"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: LAPORAN TAHUNAN INVENTARIS -->
+      <div id="view-laporan" class="spa-view hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <h3>Laporan Tahunan Inventaris Sarpras</h3>
+              <select id="reportYear" onchange="renderLaporan()" style="width:120px;"></select>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="btn btn-outline" onclick="exportLaporanCSV()">Export CSV</button>
+              <button type="button" class="btn btn-primary" onclick="printKopSurat()">Cetak Kop Surat</button>
+            </div>
+          </div>
+          <div id="laporanContainer" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- VIEW: LAPORAN RIWAYAT PEMINJAMAN & PENGEMBALIAN -->
+      <div id="view-laporan-peminjaman" class="spa-view hidden">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <div>
+              <h3>Laporan Riwayat Peminjaman & Pengembalian</h3>
+              <div style="font-size:12px;color:var(--muted);">Rekap sirkulasi peminjaman, kondisi pengembalian, dan audit bukti foto.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" onclick="exportLoanHistoryCSV()">Export CSV</button>
+              <button type="button" class="btn btn-primary" onclick="printLoanHistoryKopSurat()">Cetak Laporan Resmi</button>
+            </div>
+          </div>
+
+          <!-- Filter Laporan Peminjaman -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(150px, 1fr));gap:8px;margin-bottom:16px;">
+            <select id="lpFilterYear" onchange="renderLoanHistoryReport()"></select>
+            <select id="lpFilterMonth" onchange="renderLoanHistoryReport()">
+              <option value="">Semua Bulan</option>
+              <option value="01">Januari</option><option value="02">Februari</option><option value="03">Maret</option>
+              <option value="04">April</option><option value="05">Mei</option><option value="06">Juni</option>
+              <option value="07">Juli</option><option value="08">Agustus</option><option value="09">September</option>
+              <option value="10">Oktober</option><option value="11">November</option><option value="12">Desember</option>
+            </select>
+            <select id="lpFilterStatus" onchange="renderLoanHistoryReport()">
+              <option value="">Semua Status</option>
+              <option value="Dipinjam">Sedang Dipinjam</option>
+              <option value="Dikembalikan">Sudah Dikembalikan</option>
+            </select>
+            <select id="lpFilterJurusan" onchange="renderLoanHistoryReport()">
+              <option value="">Semua Jurusan</option>
+              <option value="TKR">TKR</option><option value="TSM">TSM</option><option value="TKJ">TKJ</option>
+            </select>
+            <input type="text" id="lpFilterSearch" placeholder="Cari No. Pinjam / Nama / Barang..." oninput="debouncedLoanSearch()">
+          </div>
+
+          <!-- KPI Ringkasan Riwayat Peminjaman -->
+          <div class="kpi-grid" style="margin-bottom:16px;">
+            <div class="kpi-card"><div class="kpi-icon">TRX</div><div><div id="lpKpiTotal" class="kpi-val">0</div><div class="kpi-lbl">Total Transaksi</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon">AKT</div><div><div id="lpKpiDipinjam" class="kpi-val">0</div><div class="kpi-lbl">Sedang Dipinjam</div></div></div>
+            <div class="kpi-card"><div class="kpi-icon">KMB</div><div><div id="lpKpiKembali" class="kpi-val">0</div><div class="kpi-lbl">Sudah Dikembalikan</div></div></div>
+            <div class="kpi-card warn"><div class="kpi-icon">RSK</div><div><div id="lpKpiRusak" class="kpi-val">0</div><div class="kpi-lbl">Kembali Rusak</div></div></div>
+          </div>
+
+          <div id="loanHistoryContainer" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- VIEW: DATABASE & LOG MUTASI STOK -->
+      <div id="view-database" class="spa-view hidden">
+        <div class="card">
+          <h3 style="margin-bottom:12px;">Log Mutasi Stok Otomatis (Terintegrasi Spreadsheet)</h3>
+          <div id="stockLogsContainer" class="table-wrap"></div>
+        </div>
+      </div>
+
+      <!-- VIEW: MANAJEMEN USER (ADMIN ONLY) -->
+      <div id="view-users" class="spa-view hidden">
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Tambah Akun Admin / Kepala Sekolah</h3>
+            <form id="formUser" onsubmit="handleSaveUser(event)">
+              <div class="form-group">
+                <label>Role</label>
+                <select id="usrRole"><option value="Admin">Admin</option><option value="Kepala Sekolah">Kepala Sekolah</option></select>
+              </div>
+              <div class="form-group"><label>Nama Lengkap</label><input type="text" id="usrNama" required></div>
+              <div class="form-group"><label>Username</label><input type="text" id="usrUsername" required></div>
+              <div class="form-group"><label>Password (min. 6 karakter)</label><input type="password" id="usrPassword" minlength="6" required></div>
+              <button type="submit" class="btn btn-primary" style="width:100%;">Simpan Akun</button>
+            </form>
+          </div>
+          <div class="card">
+            <h3 style="margin-bottom:12px;">Daftar Akun Terdaftar</h3>
+            <div id="usersContainer" class="table-wrap"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- MODAL: AKTIVASI AKUN AWAL -->
+  <div id="modalSetup" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head"><h3>Aktivasi Akun Awal (<span id="modalSetupRole"></span>)</h3><button class="btn btn-outline btn-sm" onclick="closeModal('modalSetup')">✕</button></div>
+      <form onsubmit="handleRegisterInitial(event)">
+        <div class="form-group"><label>Nama Lengkap</label><input type="text" id="setupNama" required></div>
+        <div class="form-group"><label>Username</label><input type="text" id="setupUsername" required></div>
+        <div class="form-group"><label>Password (min. 6 karakter)</label><input type="password" id="setupPassword" minlength="6" required></div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Aktifkan Akun</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: TAMBAH / EDIT BARANG & BUKU -->
+  <div id="modalItem" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head"><h3 id="modalItemTitle">Tambah Barang</h3><button class="btn btn-outline btn-sm" onclick="closeModal('modalItem')">✕</button></div>
+      <form id="formItem" onsubmit="handleSaveItem(event)">
+        <input type="hidden" id="itemId">
+        <div class="grid-2">
+          <div class="form-group"><label>Kode Barang (Otomatis)</label><input type="text" id="itemKodePreview" readonly value="Otomatis saat disimpan"></div>
+          <div class="form-group">
+            <label>Jenis Barang</label>
+            <select id="itemJenis" onchange="toggleBookFields()">
+              <option value="Barang Modal/Aset">Barang Modal/Aset</option>
+              <option value="Barang Habis Pakai">Barang Habis Pakai</option>
+              <option value="ATK">ATK</option>
+              <option value="Buku">Buku</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group"><label id="lblItemNama">Nama Barang</label><input type="text" id="itemNama" required></div>
+        <div class="grid-3">
+          <div class="form-group"><label>Jurusan</label><select id="itemJurusan"><option value="TKR">TKR</option><option value="TSM">TSM</option><option value="TKJ">TKJ</option></select></div>
+          <div class="form-group"><label>Tahun</label><input type="number" id="itemTahun" value="2026" required></div>
+          <div class="form-group"><label>Stok Total</label><input type="number" id="itemStok" min="0" value="1" required></div>
+        </div>
+        <div class="grid-3">
+          <div class="form-group"><label>Satuan</label><input type="text" id="itemSatuan" value="Unit" required></div>
+          <div class="form-group"><label>Kondisi</label><select id="itemKondisi"><option value="Baik">Baik</option><option value="Rusak Ringan">Rusak Ringan</option><option value="Rusak Berat">Rusak Berat</option></select></div>
+          <div class="form-group"><label>Sumber Dana</label><input type="text" id="itemSumber" value="BOS"></div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>Lokasi Penyimpanan / Rak</label>
+            <input type="text" id="itemLokasi" placeholder="Contoh: Bengkel TKR / Rak A-1" required>
+          </div>
+          <div class="form-group">
+            <label>Penanggung Jawab Barang</label>
+            <input type="text" id="itemPenanggungJawab" placeholder="Contoh: Nama Guru / Ka. Bengkel" required>
+          </div>
+        </div>
+
+        <!-- Field Khusus Buku -->
+        <div id="bookFields" class="hidden" style="background:var(--bg);padding:12px;border-radius:12px;margin-bottom:12px;">
+          <strong style="display:block;margin-bottom:8px;font-size:12px;">Detail Khusus Buku</strong>
+          <div class="grid-2">
+            <div class="form-group"><label>Pengarang</label><input type="text" id="bookPengarang"></div>
+            <div class="form-group"><label>Penerbit</label><input type="text" id="bookPenerbit"></div>
+          </div>
+          <div class="grid-3">
+            <div class="form-group"><label>ISBN</label><input type="text" id="bookIsbn"></div>
+            <div class="form-group"><label>Kategori</label><input type="text" id="bookKategori" placeholder="Produktif / Umum"></div>
+            <div class="form-group"><label>Tingkat/Kelas</label><select id="bookKelas"><option value="X">Kelas X</option><option value="XI">Kelas XI</option><option value="XII">Kelas XII</option><option value="Semua">Semua</option></select></div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Foto Barang / Sampul Buku</label>
+          <div class="upload-box" onclick="document.getElementById('itemFotoInput').click()">
+            <div style="font-size:12px;color:var(--muted);">Klik untuk unggah foto</div>
+            <input type="file" id="itemFotoInput" accept="image/*" class="hidden" onchange="handleImageCompress(this, 'itemFotoPreview', 'itemFotoData')">
+            <img id="itemFotoPreview" class="upload-preview hidden" alt="Preview">
+          </div>
+          <input type="hidden" id="itemFotoData">
+          <input type="hidden" id="itemFotoExisting">
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;">Simpan ke Google Sheets</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: RESI NOMOR PEMINJAMAN -->
+  <div id="modalResi" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width:440px;text-align:center;">
+      <h3 style="margin-bottom:8px;">Peminjaman Berhasil!</h3>
+      <p style="font-size:12px;color:var(--muted);">Simpan Nomor Peminjaman ini untuk proses pengembalian:</p>
+      <div id="resiNomor" style="font-size:26px;font-weight:800;color:var(--sidebar);background:var(--bg);padding:14px;border-radius:12px;margin:14px 0;"></div>
+      <div id="resiDetail" style="font-size:13px;margin-bottom:16px;"></div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-outline" style="flex:1;" onclick="copyResi()">Salin Nomor</button>
+        <button type="button" class="btn btn-primary" style="flex:1;" onclick="closeModal('modalResi')">Selesai</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIGHTBOX BEFORE & AFTER -->
+  <div id="modalLightbox" class="modal-backdrop hidden" onclick="closeModal('modalLightbox')">
+    <div class="modal-box" onclick="event.stopPropagation()">
+      <div class="modal-head"><h3 id="lightboxTitle">Bukti Foto</h3><button class="btn btn-outline btn-sm" onclick="closeModal('modalLightbox')">✕</button></div>
+      <div id="lightboxBody" class="grid-2"></div>
+    </div>
+  </div>
+
+  <?!= include('Scripts'); ?>
+</body>
+</html>
